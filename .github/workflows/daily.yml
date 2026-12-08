@@ -1,0 +1,112 @@
+name: Daily Qlib Pipeline
+
+on:
+  schedule:
+    # UTC 08:30 = 北京时间 16:30 (A股 15:00 收盘后)
+    - cron: '30 8 * * 1-5'
+  workflow_dispatch:  # 手动触发按钮
+    inputs:
+      force_retrain:
+        description: '强制全量训练'
+        default: '0'
+        required: false
+
+concurrency:
+  group: daily-qlib
+  cancel-in-progress: false
+
+jobs:
+  run-pipeline:
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # ---- Python 3.12 ----
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    # ---- Cache: venv ----
+    - name: Cache venv
+      uses: actions/cache@v4
+      with:
+        path: ~/qlib_work/venv
+        key: qlib-venv-v2-${{ hashFiles('requirements.txt') }}
+
+    # ---- Cache: cn_work_v3 ----
+    - name: Cache cn_work_v3
+      uses: actions/cache@v4
+      with:
+        path: ~/qlib_work/cn_work_v3
+        key: qlib-data-v3
+        restore-keys: qlib-data-
+
+    # ---- 准备依赖 ----
+    - name: Install deps
+      run: |
+        mkdir -p ~/qlib_work
+        # 写 requirements.txt 让 cache key 能工作
+        cat > requirements.txt << 'EOF'
+        pyqlib
+        lightgbm
+        pandas
+        mlflow
+        chinese_calendar
+        akshare
+        matplotlib
+        scikit-learn
+        EOF
+        # 如果 venv 没命中 cache, 创建 + 装
+        if [ ! -d ~/qlib_work/venv ]; then
+          python3 -m venv ~/qlib_work/venv
+          ~/qlib_work/venv/bin/pip install --upgrade pip -q
+          ~/qlib_work/venv/bin/pip install -r requirements.txt -q || \
+            ~/qlib_work/venv/bin/pip install pyqlib lightgbm pandas mlflow chinese_calendar akshare matplotlib scikit-learn -q
+          touch ~/qlib_work/venv/.deps_ok
+        fi
+        echo "venv ready"
+
+    # ---- cn_work_v3 没 cache 命中 → 从 Release 下载 ----
+    - name: Download cn_work_v3
+      if: steps.cache-cn_work_v3.outputs.cache-hit != 'true'
+      run: |
+        if [ -n "${{ secrets.QLIB_DATA_URL }}" ]; then
+          echo "下载 cn_work_v3.tar.gz ..."
+          curl -sL "${{ secrets.QLIB_DATA_URL }}" -o /tmp/cn_work_v3.tar.gz
+          tar xzf /tmp/cn_work_v3.tar.gz -C ~/qlib_work/
+          ls ~/qlib_work/cn_work_v3/instruments/all.txt
+        else
+          echo "⚠️ 没设 QLIB_DATA_URL, 跳过下载 (请先手动上传数据)"
+        fi
+
+    # ---- 跑 pipeline ----
+    - name: Run pipeline
+      env:
+        SMTP_AUTH_CODE: ${{ secrets.SMTP_AUTH_CODE }}
+        SEND_TO: ${{ secrets.SEND_TO || '2486125878@qq.com' }}
+        QLIB_DATA_URL: ${{ secrets.QLIB_DATA_URL }}
+        FORCE_RETRAIN: ${{ github.event.inputs.force_retrain || '0' }}
+      run: |
+        python3 scripts/cloud_run.py 2>&1 | tee /tmp/pipeline.log
+        echo "EXIT_CODE=$?"
+
+    # ---- 上传产物 ----
+    - name: Upload artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: qlib-outputs
+        path: ~/qlib_work/output/
+        retention-days: 14
+
+    # ---- 上传日志 ----
+    - name: Upload logs
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: qlib-logs
+        path: /tmp/pipeline.log
+        retention-days: 7
