@@ -104,7 +104,7 @@ def is_trading_day():
 def run_increment():
     """增量取数"""
     log("=== Step 1: 增量取数 ===")
-    env = os.environ.copy(); env["QLIB_DATA_DIR"] = str(DATA_DIR); run(f"{PY} {SCRIPTS}/daily_increment.py 2>&1 | tail -20", env=env)
+    env = os.environ.copy(); env["QLIB_DATA_DIR"] = str(DATA_DIR); run(f"{PY} {SCRIPTS}/daily_increment.py", env=env)
 
 def run_qrun(force_retrain=False):
     """全量/增量训练 + 回测"""
@@ -135,10 +135,15 @@ def run_qrun(force_retrain=False):
     log(f"MLFLOW_TRACKING_URI = {os.environ.get('MLFLOW_TRACKING_URI')}")
     log(f"MLFLOW_DIR exists: {MLFLOW_DIR.exists()}")
     
-    # 每次都全量跑
+    # 每次都全量跑 —— 不管道! 管道会让 qrun 提前退出
     env = os.environ.copy()
     run(f"echo \"MLFLOW_TRACKING_URI=$MLFLOW_TRACKING_URI\" && ls -la {MLFLOW_DIR} 2>&1 | head -5", env=env)
-    return run(f"{VENV}/bin/qrun {yaml_path} 2>&1 | tail -30", env=env)
+    # 直接跑 qrun, 等进程完全退出
+    rc = run(f"{VENV}/bin/qrun {yaml_path}", env=env)
+    # 等 mlflow async_log 刷盘
+    log("等待 mlflow async_log 刷盘...")
+    import time; time.sleep(3)
+    return rc
 
 def run_enrich():
     """增强报告 (行业热度)"""
