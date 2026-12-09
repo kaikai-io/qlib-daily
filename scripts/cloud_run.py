@@ -155,11 +155,43 @@ def run_qrun(force_retrain=False):
     run(f'{PY} -c "{flush_code}"', env=env)
     return rc
 
+def _find_pred_pkl_via_mlflow():
+    """用 venv python + mlflow API 拿到最新 run 的真实 artifact 路径里的 pred.pkl"""
+    code = (
+        "import mlflow,os;"
+        "c=mlflow.MlflowClient();"
+        "exps=c.search_experiments();"
+        "runs=[];"
+        "[runs.extend(c.search_runs([e.experiment_id],order_by=['attributes.start_time DESC'],max_results=3)) for e in exps];"
+        "runs=sorted(runs,key=lambda r:r.info.start_time,reverse=True);"
+        "print('\n'.join(r.info.artifact_uri for r in runs[:5]))"
+    )
+    env = os.environ.copy()
+    env["MLFLOW_TRACKING_URI"] = f"file://{MLFLOW_DIR}"
+    try:
+        r = subprocess.run(f'{PY} -c "{code}"', shell=True, capture_output=True, text=True, env=env, timeout=60)
+        uris = [u.strip() for u in r.stdout.splitlines() if u.strip()]
+    except Exception as e:
+        log(f"  mlflow API 查询失败: {e}")
+        return []
+    found = []
+    for u in uris:
+        # file:///... 或本地路径
+        local = u.replace("file://", "")
+        cand = os.path.join(local, "pred.pkl")
+        if os.path.exists(cand):
+            found.append(cand)
+    return found
 def _find_pred_pkl():
-    """在 mlruns / mlartifacts 两路里找 pred.pkl, 取最新"""
-    candidates = glob.glob(f"{MLFLOW_DIR}/**/pred.pkl", recursive=True)
+    """多路找 pred.pkl: mlflow API → mlruns/mlartifacts glob → 全盘 HOME 搜索, 取最新"""
+    candidates = []
+    # 1) 优先用 mlflow API 拿准确路径
+    candidates += _find_pred_pkl_via_mlflow()
+    # 2) glob 常见目录
+    candidates += glob.glob(f"{MLFLOW_DIR}/**/pred.pkl", recursive=True)
     candidates += glob.glob(f"{MLFLOW_DIR.parent}/mlartifacts/**/pred.pkl", recursive=True)
-    candidates += glob.glob(f"{MLFLOW_DIR.parent}/**/pred.pkl", recursive=True)
+    candidates += glob.glob(f"{HOME}/**/pred.pkl", recursive=True)
+    # 去重 + 按修改时间倒序
     candidates = sorted(set(candidates), key=lambda f: os.path.getmtime(f), reverse=True)
     return candidates
 
@@ -170,7 +202,7 @@ def run_enrich():
     # mlflow 异步刷盘有延迟: 轮询等待 pred.pkl 落盘, 最多等 180s
     import time
     pred_pkl = None
-    for attempt in range(1, 61):
+    for attempt in range(1, 21):
         candidates = _find_pred_pkl()
         if candidates:
             pred_pkl = candidates[0]
@@ -180,7 +212,7 @@ def run_enrich():
             log(f"  ⏳ 第 {attempt} 次未找到 pred.pkl, 等待落盘...")
         time.sleep(3)
     if not pred_pkl:
-        log("❌ 等待 180s 仍未找到 pred.pkl, 打印目录内容便于排查:")
+        log("❌ 等待 60s 仍未找到 pred.pkl, 打印目录内容便于排查:")
         for d in [MLFLOW_DIR, MLFLOW_DIR.parent / "mlartifacts"]:
             if d.exists():
                 run(f"find {d} -maxdepth 4 -type f 2>/dev/null | head -30")
