@@ -2,7 +2,7 @@ name: Daily Qlib Pipeline
 
 on:
   schedule:
-    - cron: '0 0 * * 1-5'  # UTC 00:00 = 北京 08:00
+    - cron: '0 13 * * 1-5'  # UTC 13:00 = 北京 21:00
   workflow_dispatch:
 
 concurrency:
