@@ -9,7 +9,7 @@ import pandas as pd
 import numpy as np
 
 # 行业映射缓存
-CACHE_DIR = "/private/tmp/qlib_work/cache"
+CACHE_DIR = os.environ.get("QLIB_CACHE", str(Path(__file__).parent.parent / "cache"))
 os.makedirs(CACHE_DIR, exist_ok=True)
 CACHE_FILE = os.path.join(CACHE_DIR, "sina_industry_map.csv")
 
