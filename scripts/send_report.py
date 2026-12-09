@@ -15,7 +15,7 @@ from email import encoders
 from email.header import Header
 from datetime import datetime, date
 
-CONFIG_PATH = "/private/tmp/qlib_work/smtp_config.json"
+CONFIG_PATH = os.environ.get("QLIB_CONFIG_PATH", "smtp_config.json")
 
 
 def load_config():
