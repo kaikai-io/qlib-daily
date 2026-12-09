@@ -75,8 +75,13 @@ jobs:
       run: |
         if [ -n "${{ secrets.QLIB_DATA_URL }}" ]; then
           echo "下载 cn_work_v3.tar.gz ..."
-          curl -sL "${{ secrets.QLIB_DATA_URL }}" -o /tmp/cn_work_v3.tar.gz
-          tar xzf /tmp/cn_work_v3.tar.gz -C ~/qlib_work/
+          curl -sL "${{ secrets.QLIB_DATA_URL }}" -o /tmp/data.tar.gz
+          tar xzf /tmp/data.tar.gz -C ~/qlib_work/
+          # 解压后的顶层目录名可能是 cn_data_bak, 重命名
+          TOP=$(ls -d ~/qlib_work/*/ | grep -v venv | grep -v mlruns | grep -v output | grep -v cache | head -1 | xargs basename)
+          if [ "$TOP" != "cn_work_v3" ]; then
+            mv ~/qlib_work/$TOP ~/qlib_work/cn_work_v3
+          fi
           ls ~/qlib_work/cn_work_v3/instruments/all.txt
         else
           echo "⚠️ 没设 QLIB_DATA_URL, 跳过下载 (请先手动上传数据)"
@@ -91,7 +96,9 @@ jobs:
         FORCE_RETRAIN: ${{ github.event.inputs.force_retrain || '0' }}
       run: |
         python3 scripts/cloud_run.py 2>&1 | tee /tmp/pipeline.log
-        echo "EXIT_CODE=$?"
+        EXIT_CODE=${PIPESTATUS[0]}
+        echo "EXIT_CODE=$EXIT_CODE"
+        exit $EXIT_CODE
 
     # ---- 上传产物 ----
     - name: Upload artifacts
