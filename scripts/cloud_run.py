@@ -150,7 +150,18 @@ def run_enrich():
     log("=== Step 3: 增强报告 ===")
     # 调试: 看看 mlruns 里有什么
     log(f"DEBUG MLFLOW_TRACKING_URI={os.environ.get('MLFLOW_TRACKING_URI','(unset)')}")
-    run(f"echo \"CURR_URI=$MLFLOW_TRACKING_URI\" && find {MLFLOW_DIR} -maxdepth 3 -name '*.pkl' 2>/dev/null | head -20 && echo \"---\" && ls {MLFLOW_DIR}/ 2>/dev/null")
+    # 也找 mlartifacts
+    for d in [MLFLOW_DIR, MLFLOW_DIR.parent / "mlartifacts", OUTPUT_DIR]:
+        if d.exists():
+            run(f"echo \"=== find {d} ===\" && find {d} -name '*.pkl' 2>/dev/null | head -20 && echo \"---\"")
+    # Python glob 找 pred.pkl
+    import glob
+    found = glob.glob(str(MLFLOW_DIR) + "/**/pred.pkl", recursive=True) +             glob.glob(str(MLFLOW_DIR.parent) + "/mlartifacts/**/pred.pkl", recursive=True)
+    if found:
+        pred_pkl = found[0]
+        log(f"✅ 找到 pred.pkl: {pred_pkl}")
+    else:
+        log("❌ glob 也没找到 pred.pkl")
     pred_pkl = sorted(glob.glob(f"{MLFLOW_DIR}/**/pred.pkl", recursive=True),
                       key=lambda f: os.path.getmtime(f), reverse=True)
     if not pred_pkl:
