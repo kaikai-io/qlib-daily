@@ -5,11 +5,18 @@
 2) 新浪行业板块 (84 个, 类似申万行业) 日/周/月热度
 """
 import sys, os, re, json, time, urllib.request, urllib.parse
+import pathlib
 import pandas as pd
 import numpy as np
 
+
+def _default_cache_dir():
+    """默认缓存目录 (延迟求值, 避免 import 时就依赖环境)"""
+    return os.environ.get("QLIB_CACHE") or str(pathlib.Path(__file__).resolve().parent.parent / "cache")
+
+
 # 行业映射缓存
-CACHE_DIR = os.environ.get("QLIB_CACHE", str(Path(__file__).parent.parent / "cache"))
+CACHE_DIR = _default_cache_dir()
 os.makedirs(CACHE_DIR, exist_ok=True)
 CACHE_FILE = os.path.join(CACHE_DIR, "sina_industry_map.csv")
 

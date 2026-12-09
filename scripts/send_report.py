@@ -230,10 +230,12 @@ def main():
         print(f"[send_report]   attachments: {[os.path.basename(a) for a in atts]}")
     except smtplib.SMTPAuthenticationError as e:
         print(f"[send_report] ❌ SMTP 认证失败 (可能是授权码不对): {e}")
+        sys.exit(1)
     except Exception as e:
         print(f"[send_report] ❌ 发送失败: {e}")
         import traceback
         traceback.print_exc()
+        sys.exit(1)
 
 
 if __name__ == "__main__":

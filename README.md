@@ -57,7 +57,7 @@ repo 页面 → **Settings** → **Secrets and variables** → **Actions** → *
 
 | Secret | 值 |
 |---|---|
-| `SMTP_AUTH_CODE` | `lqmtfnuqlpmjecbg`（你已经有的 QQ 邮箱 SMTP 授权码） |
+| `SMTP_AUTH_CODE` | 你的 QQ 邮箱 SMTP 授权码（QQ邮箱 → 设置 → 账户 → 开启 SMTP 后获取，**只填在 GitHub Secrets，不要写进仓库**） |
 | `SEND_TO` | `2486125878@qq.com`（收件邮箱） |
 | `QLIB_DATA_URL` | Step 2 记下的 Release 下载地址 |
 

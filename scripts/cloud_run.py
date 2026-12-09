@@ -104,7 +104,11 @@ def is_trading_day():
 def run_increment():
     """增量取数"""
     log("=== Step 1: 增量取数 ===")
-    env = os.environ.copy(); env["QLIB_DATA_DIR"] = str(DATA_DIR); run(f"{PY} {SCRIPTS}/daily_increment.py", env=env)
+    env = os.environ.copy(); env["QLIB_DATA_DIR"] = str(DATA_DIR)
+    ok = run(f"{PY} {SCRIPTS}/daily_increment.py", env=env)
+    if not ok:
+        log("❌ 增量取数子进程非零退出")
+    return ok
 
 def run_qrun(force_retrain=False):
     """全量/增量训练 + 回测"""
@@ -156,28 +160,20 @@ def run_qrun(force_retrain=False):
 def run_enrich():
     """增强报告 (行业热度)"""
     log("=== Step 3: 增强报告 ===")
-    # 调试: 看看 mlruns 里有什么
-    log(f"DEBUG MLFLOW_TRACKING_URI={os.environ.get('MLFLOW_TRACKING_URI','(unset)')}")
-    # 也找 mlartifacts
-    for d in [MLFLOW_DIR, MLFLOW_DIR.parent / "mlartifacts", OUTPUT_DIR]:
-        if d.exists():
-            run(f"echo \"=== find {d} ===\" && find {d} -name '*.pkl' 2>/dev/null | head -20 && echo \"---\"")
-    # Python glob 找 pred.pkl
-    import glob
-    found = glob.glob(str(MLFLOW_DIR) + "/**/pred.pkl", recursive=True) +             glob.glob(str(MLFLOW_DIR.parent) + "/mlartifacts/**/pred.pkl", recursive=True)
-    if found:
-        pred_pkl = found[0]
-        log(f"✅ 找到 pred.pkl: {pred_pkl}")
-    else:
-        log("❌ glob 也没找到 pred.pkl")
-    pred_pkl = sorted(glob.glob(f"{MLFLOW_DIR}/**/pred.pkl", recursive=True),
-                      key=lambda f: os.path.getmtime(f), reverse=True)
-    if not pred_pkl:
-        log("没找到 pred.pkl!")
-        return None
-    pred_pkl = pred_pkl[0]
-    env = os.environ.copy(); env["QLIB_CACHE"] = str(CACHE_DIR); run(f"{PY} {SCRIPTS}/enrich_report.py {pred_pkl} {OUTPUT_DIR} 2>&1 | tail -20", env=env)
-    return pred_pkl
+    # 合并 mlruns 与 mlartifacts 两路结果, 去重后取最新
+    candidates = glob.glob(f"{MLFLOW_DIR}/**/pred.pkl", recursive=True)
+    candidates += glob.glob(f"{MLFLOW_DIR.parent}/mlartifacts/**/pred.pkl", recursive=True)
+    candidates = sorted(set(candidates), key=lambda f: os.path.getmtime(f), reverse=True)
+    if not candidates:
+        log("❌ 没找到 pred.pkl (mlruns / mlartifacts 均无)")
+        return False
+    pred_pkl = candidates[0]
+    log(f"✅ 找到 pred.pkl: {pred_pkl}")
+    env = os.environ.copy(); env["QLIB_CACHE"] = str(CACHE_DIR)
+    ok = run(f"{PY} {SCRIPTS}/enrich_report.py {pred_pkl} {OUTPUT_DIR}", env=env)
+    if not ok:
+        log("❌ 增强报告失败")
+    return ok
 
 def run_cleanup():
     """清理 mlruns 旧 run"""
@@ -213,17 +209,21 @@ def send_email():
             metrics["max_dd"] = f"{dd:.1f}%"
     
     smtp_config = {
-        "smtp_server": "smtp.qq.com",
+        "smtp_host": "smtp.qq.com",
         "smtp_port": 465,
         "use_ssl": True,
-        "username": "2486125878@qq.com",
+        "sender": "2486125878@qq.com",
         "auth_code": os.environ.get("SMTP_AUTH_CODE", ""),
-        "send_to": os.environ.get("SEND_TO", "2486125878@qq.com"),
+        "receivers": [os.environ.get("SEND_TO", "2486125878@qq.com")],
     }
     cfg_path = OUTPUT_DIR / "smtp_config.json"
-    cfg_path.write_text(json.dumps(smtp_config))
+    cfg_path.write_text(json.dumps(smtp_config, ensure_ascii=False))
     
-    env = os.environ.copy(); env["QLIB_CONFIG_PATH"] = str(cfg_path); run(f"{PY} {SCRIPTS}/send_report.py {OUTPUT_DIR} '{json.dumps(metrics)}' 2>&1 | tail -10", env=env)
+    env = os.environ.copy(); env["QLIB_CONFIG_PATH"] = str(cfg_path)
+    ok = run(f"{PY} {SCRIPTS}/send_report.py {OUTPUT_DIR} '{json.dumps(metrics)}'", env=env)
+    if not ok:
+        log("❌ 邮件发送失败")
+    return ok
 
 def main():
     log(f"========== 每日推演启动 ({platform.system()}) ==========")
@@ -236,11 +236,19 @@ def main():
         log("今天不是交易日, 跳过")
         return 0
     
-    run_increment()
-    run_qrun()
-    run_enrich()
+    if not run_increment():
+        log("❌ 增量取数失败, 中止")
+        return 1
+    if not run_qrun():
+        log("❌ 训练/回测失败, 中止")
+        return 1
+    if not run_enrich():
+        log("❌ 增强报告失败, 中止")
+        return 1
     run_cleanup()
-    send_email()
+    if not send_email():
+        log("❌ 邮件推送失败, 中止")
+        return 1
     
     log("========== ✅ 完成 ==========")
     log(f"产物: {OUTPUT_DIR}")
