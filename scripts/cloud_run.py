@@ -132,16 +132,20 @@ def run_qrun(force_retrain=False):
     
     os.environ["MLFLOW_ALLOW_FILE_STORE"] = "true"
     os.environ["MLFLOW_TRACKING_URI"] = f"file://{MLFLOW_DIR}"
+    log(f"MLFLOW_TRACKING_URI = {os.environ.get('MLFLOW_TRACKING_URI')}")
+    log(f"MLFLOW_DIR exists: {MLFLOW_DIR.exists()}")
     
-    # 每次都全量跑 (MacOS runner 够快, ~3-5 分钟)
-    return run(f"{VENV}/bin/qrun {yaml_path} 2>&1 | tail -30")
+    # 每次都全量跑
+    env = os.environ.copy()
+    run(f"echo \"MLFLOW_TRACKING_URI=$MLFLOW_TRACKING_URI\" && ls -la {MLFLOW_DIR} 2>&1 | head -5", env=env)
+    return run(f"{VENV}/bin/qrun {yaml_path} 2>&1 | tail -30", env=env)
 
 def run_enrich():
     """增强报告 (行业热度)"""
     log("=== Step 3: 增强报告 ===")
     # 调试: 看看 mlruns 里有什么
-    run(f"find {MLFLOW_DIR} -name '*.pkl' -o -name 'pred*' 2>/dev/null | head -20")
-    run(f"ls {MLFLOW_DIR}/ 2>/dev/null | head -10")
+    log(f"DEBUG MLFLOW_TRACKING_URI={os.environ.get('MLFLOW_TRACKING_URI','(unset)')}")
+    run(f"echo \"CURR_URI=$MLFLOW_TRACKING_URI\" && find {MLFLOW_DIR} -maxdepth 3 -name '*.pkl' 2>/dev/null | head -20 && echo \"---\" && ls {MLFLOW_DIR}/ 2>/dev/null")
     pred_pkl = sorted(glob.glob(f"{MLFLOW_DIR}/**/pred.pkl", recursive=True),
                       key=lambda f: os.path.getmtime(f), reverse=True)
     if not pred_pkl:
