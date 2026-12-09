@@ -144,31 +144,49 @@ def run_qrun(force_retrain=False):
     run(f"echo \"MLFLOW_TRACKING_URI=$MLFLOW_TRACKING_URI\" && ls -la {MLFLOW_DIR} 2>&1 | head -5", env=env)
     # 直接跑 qrun, 等进程完全退出
     rc = run(f"{VENV}/bin/qrun {yaml_path}", env=env)
-    # mlflow async_log 会延迟刷盘, 等够久
-    log("等待 mlflow async_log 刷盘 (15s)...")
-    import time; time.sleep(15)
-    # 强制关掉 mlflow client 让它 flush
-    try:
-        import mlflow
-        mlflow.end_run(status="FINISHED")
-        mlflow.flush_async_logging()
-    except Exception as e:
-        log(f"mlflow flush: {e}")
-    time.sleep(2)
+    # mlflow async_log 会延迟刷盘: 必须用 venv 里的 python 来 flush (系统 python3 没装 mlflow)
+    log("用 venv python 强制 flush mlflow ...")
+    flush_code = (
+        "import mlflow; "
+        "mlflow.end_run(status='FINISHED'); "
+        "mlflow.flush_async_logging(); "
+        "print('flush done')"
+    )
+    run(f'{PY} -c "{flush_code}"', env=env)
     return rc
+
+def _find_pred_pkl():
+    """在 mlruns / mlartifacts 两路里找 pred.pkl, 取最新"""
+    candidates = glob.glob(f"{MLFLOW_DIR}/**/pred.pkl", recursive=True)
+    candidates += glob.glob(f"{MLFLOW_DIR.parent}/mlartifacts/**/pred.pkl", recursive=True)
+    candidates += glob.glob(f"{MLFLOW_DIR.parent}/**/pred.pkl", recursive=True)
+    candidates = sorted(set(candidates), key=lambda f: os.path.getmtime(f), reverse=True)
+    return candidates
+
 
 def run_enrich():
     """增强报告 (行业热度)"""
     log("=== Step 3: 增强报告 ===")
-    # 合并 mlruns 与 mlartifacts 两路结果, 去重后取最新
-    candidates = glob.glob(f"{MLFLOW_DIR}/**/pred.pkl", recursive=True)
-    candidates += glob.glob(f"{MLFLOW_DIR.parent}/mlartifacts/**/pred.pkl", recursive=True)
-    candidates = sorted(set(candidates), key=lambda f: os.path.getmtime(f), reverse=True)
-    if not candidates:
-        log("❌ 没找到 pred.pkl (mlruns / mlartifacts 均无)")
+    # mlflow 异步刷盘有延迟: 轮询等待 pred.pkl 落盘, 最多等 180s
+    import time
+    pred_pkl = None
+    for attempt in range(1, 61):
+        candidates = _find_pred_pkl()
+        if candidates:
+            pred_pkl = candidates[0]
+            log(f"✅ 找到 pred.pkl (第 {attempt} 次尝试): {pred_pkl}")
+            break
+        if attempt == 1 or attempt % 5 == 0:
+            log(f"  ⏳ 第 {attempt} 次未找到 pred.pkl, 等待落盘...")
+        time.sleep(3)
+    if not pred_pkl:
+        log("❌ 等待 180s 仍未找到 pred.pkl, 打印目录内容便于排查:")
+        for d in [MLFLOW_DIR, MLFLOW_DIR.parent / "mlartifacts"]:
+            if d.exists():
+                run(f"find {d} -maxdepth 4 -type f 2>/dev/null | head -30")
+            else:
+                log(f"  目录不存在: {d}")
         return False
-    pred_pkl = candidates[0]
-    log(f"✅ 找到 pred.pkl: {pred_pkl}")
     env = os.environ.copy(); env["QLIB_CACHE"] = str(CACHE_DIR)
     ok = run(f"{PY} {SCRIPTS}/enrich_report.py {pred_pkl} {OUTPUT_DIR}", env=env)
     if not ok:
@@ -184,8 +202,7 @@ def send_email():
     """发邮件"""
     log("=== Step 5: 邮件推送 ===")
     # 收集 metrics (从 latest mlflow run)
-    pred_pkl = sorted(glob.glob(f"{MLFLOW_DIR}/**/pred.pkl", recursive=True),
-                      key=lambda f: os.path.getmtime(f), reverse=True)
+    pred_pkl = _find_pred_pkl()
     metrics = {}
     if pred_pkl:
         art_dir = pred_pkl[0].replace("/artifacts/pred.pkl", "/artifacts")
