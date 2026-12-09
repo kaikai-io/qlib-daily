@@ -104,7 +104,7 @@ def is_trading_day():
 def run_increment():
     """增量取数"""
     log("=== Step 1: 增量取数 ===")
-    env = os.environ.copy(); env["QLIB_DATA_DIR"] = str(DATA_DIR); run(f"{PY} {SCRIPTS}/daily_increment.py 2>&1 | tail -20")
+    env = os.environ.copy(); env["QLIB_DATA_DIR"] = str(DATA_DIR); run(f"{PY} {SCRIPTS}/daily_increment.py 2>&1 | tail -20", env=env)
 
 def run_qrun(force_retrain=False):
     """全量/增量训练 + 回测"""
@@ -145,7 +145,7 @@ def run_enrich():
         log("没找到 pred.pkl!")
         return None
     pred_pkl = pred_pkl[0]
-    env = os.environ.copy(); env["QLIB_CACHE"] = str(CACHE_DIR); run(f"{PY} {SCRIPTS}/enrich_report.py {pred_pkl} {OUTPUT_DIR} 2>&1 | tail -20")
+    env = os.environ.copy(); env["QLIB_CACHE"] = str(CACHE_DIR); run(f"{PY} {SCRIPTS}/enrich_report.py {pred_pkl} {OUTPUT_DIR} 2>&1 | tail -20", env=env)
     return pred_pkl
 
 def run_cleanup():
@@ -192,7 +192,7 @@ def send_email():
     cfg_path = OUTPUT_DIR / "smtp_config.json"
     cfg_path.write_text(json.dumps(smtp_config))
     
-    env = os.environ.copy(); env["QLIB_CONFIG_PATH"] = str(cfg_path); run(f"{PY} {SCRIPTS}/send_report.py {OUTPUT_DIR} '{json.dumps(metrics)}' 2>&1 | tail -10")
+    env = os.environ.copy(); env["QLIB_CONFIG_PATH"] = str(cfg_path); run(f"{PY} {SCRIPTS}/send_report.py {OUTPUT_DIR} '{json.dumps(metrics)}' 2>&1 | tail -10", env=env)
 
 def main():
     log(f"========== 每日推演启动 ({platform.system()}) ==========")
