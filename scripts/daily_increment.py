@@ -9,12 +9,12 @@ import os, sys, json, time, urllib.request, concurrent.futures, logging
 import numpy as np
 from datetime import datetime, timedelta
 
-DATA_DIR = "/private/tmp/cn_work_v3"
+DATA_DIR = os.environ.get("QLIB_DATA_DIR", "/private/tmp/cn_work_v3")
 FEAT_DIR = f"{DATA_DIR}/features"
 CAL_PATH = f"{DATA_DIR}/calendars/day.txt"
 INST_DIR = f"{DATA_DIR}/instruments"
 BIN_COLS = ["open", "high", "low", "close", "volume", "change", "factor"]
-LOG_PATH = "/private/tmp/daily_update.log"
+LOG_PATH = os.environ.get("QLIB_LOG", f"{DATA_DIR}/update.log")
 
 # ---- logging ----
 os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
