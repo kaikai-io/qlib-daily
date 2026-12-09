@@ -140,9 +140,17 @@ def run_qrun(force_retrain=False):
     run(f"echo \"MLFLOW_TRACKING_URI=$MLFLOW_TRACKING_URI\" && ls -la {MLFLOW_DIR} 2>&1 | head -5", env=env)
     # 直接跑 qrun, 等进程完全退出
     rc = run(f"{VENV}/bin/qrun {yaml_path}", env=env)
-    # 等 mlflow async_log 刷盘
-    log("等待 mlflow async_log 刷盘...")
-    import time; time.sleep(3)
+    # mlflow async_log 会延迟刷盘, 等够久
+    log("等待 mlflow async_log 刷盘 (15s)...")
+    import time; time.sleep(15)
+    # 强制关掉 mlflow client 让它 flush
+    try:
+        import mlflow
+        mlflow.end_run(status="FINISHED")
+        mlflow.flush_async_logging()
+    except Exception as e:
+        log(f"mlflow flush: {e}")
+    time.sleep(2)
     return rc
 
 def run_enrich():
