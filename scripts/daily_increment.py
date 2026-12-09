@@ -94,11 +94,24 @@ def append_ticker(ticker, smap, CAL_LEN, calendar):
     if last_date in smap:
         anchor_date = last_date
     else:
+        # 1) 小窗口快速尝试 (±13 日历位)
         for off in range(-5, 8):
             idx = last_idx + off
             if 0 <= idx < CAL_LEN and calendar[idx] in smap:
                 anchor_date = calendar[idx]
                 break
+        # 2) 大窗口兜底: 以 last_idx 为中心向两侧各扩最多 60 个日历位,
+        #    找第一个出现在 smap 里的日期 (解决停更股票 bin 最后日期落后 Sina 过多的 no_anchor)
+        if anchor_date is None:
+            for span in range(1, 61):
+                hit = False
+                for idx in (last_idx - span, last_idx + span):
+                    if 0 <= idx < CAL_LEN and calendar[idx] in smap:
+                        anchor_date = calendar[idx]
+                        hit = True
+                        break
+                if hit:
+                    break
     if anchor_date is None:
         return ("no_anchor", last_date, None)
 

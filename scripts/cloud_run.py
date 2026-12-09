@@ -206,33 +206,61 @@ def run_cleanup():
     run(f"{PY} {SCRIPTS}/cleanup_mlruns.py {MLFLOW_DIR} 30 2>&1 | tail -5")
 
 def _extract_metrics(pred_pkl_path):
-    """用 venv python 提取 IC/收益指标 (系统 python 没装 pandas)"""
-    art_dir = pred_pkl_path.replace("/artifacts/pred.pkl", "/artifacts")
+    """用 venv python 提取 IC/收益指标 (系统 python 没装 pandas)
+    自动扫描 artifacts 目录, 兼容 qlib 不同版本的产物文件名"""
+    art_dir = pred_pkl_path.replace("/pred.pkl", "")
     code = f"""
-import json, os, pandas as pd
+import json, os, glob, pandas as pd
 art_dir = r"{art_dir}"
 m = {{}}
-ana_path = os.path.join(art_dir, "sig_analysis.pkl")
-if os.path.exists(ana_path):
+# --- IC / RankIC: 兼容 sig_analysis.pkl / indicator_analysis*.pkl ---
+for cand in ["sig_analysis.pkl"] + glob.glob(os.path.join(art_dir, "indicator_analysis*.pkl")):
+    ap = os.path.join(art_dir, cand)
+    if not os.path.exists(ap): continue
     try:
-        ana = pd.read_pickle(ana_path)
-        m["IC"] = round(float(ana.loc["IC", "mean"]), 4)
-        m["RankIC"] = round(float(ana.loc["Rank IC", "mean"]), 4)
-    except Exception:
-        pass
-pa_path = os.path.join(art_dir, "portfolio_analysis", "report_normal_1day.pkl")
-if os.path.exists(pa_path):
+        ana = pd.read_pickle(ap)
+        # SigAnaRecord 产出是 Series(index=IC/ICIR/Rank IC...); IndicatorAnalysis 是 DataFrame
+        def getv(name):
+            if isinstance(ana, pd.Series):
+                return float(ana[name]) if name in ana.index else None
+            for col in ("mean","value"):
+                if col in ana.columns and name in ana.index:
+                    return float(ana.loc[name, col])
+            if name in ana.index:
+                v = ana.loc[name]
+                return float(v.iloc[0]) if hasattr(v,'iloc') else float(v)
+            return None
+        ic = getv("IC"); ric = getv("Rank IC")
+        if ic is not None: m["IC"] = round(ic, 4)
+        if ric is not None: m["RankIC"] = round(ric, 4)
+        if m.get("IC") is not None: break
+    except Exception: pass
+# --- 净值/年化/回撤: 兼容 portfolio_analysis/report_normal_1day.pkl / port_analysis_1day.pkl ---
+pa_cands = glob.glob(os.path.join(art_dir, "portfolio_analysis", "report_normal_1day.pkl"))
+pa_cands += glob.glob(os.path.join(art_dir, "port_analysis_1day.pkl"))
+pa_cands += glob.glob(os.path.join(art_dir, "**", "*analysis*1day.pkl"), recursive=True)
+for pp in pa_cands:
+    if not os.path.exists(pp): continue
     try:
-        rpt = pd.read_pickle(pa_path)
-        acc = rpt["account"] / rpt["account"].iloc[0]
+        rpt = pd.read_pickle(pp)
+        if isinstance(rpt, dict) and "account" in rpt:
+            acc = rpt["account"]
+        elif isinstance(rpt, pd.DataFrame) and "account" in rpt.columns:
+            acc = rpt["account"]
+        elif isinstance(rpt, pd.Series):
+            acc = rpt
+        else: continue
+        acc = acc.dropna()
+        if len(acc) < 2: continue
+        acc = acc / acc.iloc[0]
         ret = (acc.iloc[-1] - 1) * 100
         ann = (ret / len(acc) * 252)
         dd = ((acc / acc.cummax()) - 1).min() * 100
         m["cum_ret"] = f"{{ret:.1f}}%"
         m["ann_ret"] = f"{{ann:.1f}}%"
         m["max_dd"] = f"{{dd:.1f}}%"
-    except Exception:
-        pass
+        break
+    except Exception: pass
 print(json.dumps(m))
 """
     env = os.environ.copy()
@@ -241,6 +269,8 @@ print(json.dumps(m))
         out = r.stdout.strip().splitlines()
         if out:
             return json.loads(out[-1])
+        if r.stderr.strip():
+            log(f"  metrics stderr: {r.stderr.strip()[:200]}")
     except Exception as e:
         log(f"  提取 metrics 失败: {e}")
     return {}
