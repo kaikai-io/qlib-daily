@@ -94,14 +94,17 @@ def append_ticker(ticker, smap, CAL_LEN, calendar):
 
     # 找 anchor: 双向搜索不设上限 (最坏 ~1.4ms/只)
     anchor_date = None
+    anchor_idx = None
     if last_date in smap:
         anchor_date = last_date
+        anchor_idx = last_idx
     else:
         # 小窗口优先 (绝大多数股票命中这里)
         for off in range(-5, 8):
             idx = last_idx + off
             if 0 <= idx < CAL_LEN and calendar[idx] in smap:
                 anchor_date = calendar[idx]
+                anchor_idx = idx
                 break
         # 兜底: 以 last_idx 为中心向两侧逐位扩, 直到扫完整个 calendar
         if anchor_date is None:
@@ -110,6 +113,7 @@ def append_ticker(ticker, smap, CAL_LEN, calendar):
                 for idx in (last_idx - span, last_idx + span):
                     if 0 <= idx < CAL_LEN and calendar[idx] in smap:
                         anchor_date = calendar[idx]
+                        anchor_idx = idx
                         hit = True
                         break
                 if hit:
@@ -117,17 +121,21 @@ def append_ticker(ticker, smap, CAL_LEN, calendar):
     if anchor_date is None:
         return ("no_anchor", last_date, None)
 
-    if anchor_date != last_date:
-        last_idx = calendar.index(anchor_date)
-        last_date = anchor_date
-
-    anchor_c = float(smap[last_date]["close"])
+    # 锚点只用来取 scale 参考价, 绝不动 last_idx (否则追加起点会跳到锚点, 永远补不上中间的空洞)
+    anchor_c = float(smap[anchor_date]["close"])
     if anchor_c <= 0:
         return ("bad_anchor", None, None)
 
-    scale = float(old["close"][-1]) / anchor_c
-    if not (0.01 < scale < 1000):
+    # scale 只在 bin 末尾与锚点相邻时才可信; 空档过大(如停更数月)说明中间缺数据,
+    # 用 6 年前的旧价算比例会产生离谱价格, 此时不缩放
+    gap_positions = abs(anchor_idx - last_idx)
+    if gap_positions <= 30:
+        scale = float(old["close"][-1]) / anchor_c
+        if not (0.01 < scale < 1000):
+            scale = 1.0
+    else:
         scale = 1.0
+        log.info(f"  {ticker}: bin 末尾距锚点 {gap_positions} 个交易日, 跳过复权缩放(旧数据太远)")
 
     # 要追加的新日期
     new_start = last_idx + 1
