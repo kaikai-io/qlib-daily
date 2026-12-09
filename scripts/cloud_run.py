@@ -139,6 +139,9 @@ def run_qrun(force_retrain=False):
 def run_enrich():
     """增强报告 (行业热度)"""
     log("=== Step 3: 增强报告 ===")
+    # 调试: 看看 mlruns 里有什么
+    run(f"find {MLFLOW_DIR} -name '*.pkl' -o -name 'pred*' 2>/dev/null | head -20")
+    run(f"ls {MLFLOW_DIR}/ 2>/dev/null | head -10")
     pred_pkl = sorted(glob.glob(f"{MLFLOW_DIR}/**/pred.pkl", recursive=True),
                       key=lambda f: os.path.getmtime(f), reverse=True)
     if not pred_pkl:
