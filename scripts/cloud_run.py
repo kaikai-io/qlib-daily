@@ -155,49 +155,23 @@ def run_qrun(force_retrain=False):
     run(f'{PY} -c "{flush_code}"', env=env)
     return rc
 
-def _find_pred_pkl_via_mlflow():
-    """用 venv python + mlflow API 拿到最新 run 的真实 artifact 路径里的 pred.pkl"""
-    code = (
-        "import mlflow,os;"
-        "c=mlflow.MlflowClient();"
-        "exps=c.search_experiments();"
-        "runs=[];"
-        "[runs.extend(c.search_runs([e.experiment_id],order_by=['attributes.start_time DESC'],max_results=3)) for e in exps];"
-        "runs=sorted(runs,key=lambda r:r.info.start_time,reverse=True);"
-        "print('\n'.join(r.info.artifact_uri for r in runs[:5]))"
-    )
-    env = os.environ.copy()
-    env["MLFLOW_TRACKING_URI"] = f"file://{MLFLOW_DIR}"
-    try:
-        r = subprocess.run(f'{PY} -c "{code}"', shell=True, capture_output=True, text=True, env=env, timeout=60)
-        uris = [u.strip() for u in r.stdout.splitlines() if u.strip()]
-    except Exception as e:
-        log(f"  mlflow API 查询失败: {e}")
-        return []
-    found = []
-    for u in uris:
-        # file:///... 或本地路径
-        local = u.replace("file://", "")
-        cand = os.path.join(local, "pred.pkl")
-        if os.path.exists(cand):
-            found.append(cand)
-    return found
+# 全局缓存: Step 3 找到的 pred.pkl 路径, 供 Step 5 复用 (避免重复全盘搜索)
+_PRED_PKL_PATH = None
 def _find_pred_pkl():
-    """多路找 pred.pkl: mlflow API → mlruns/mlartifacts glob → 全盘 HOME 搜索, 取最新"""
+    """多路 glob 找 pred.pkl: mlruns / mlartifacts / 仓库目录 / HOME, 取最新"""
     candidates = []
-    # 1) 优先用 mlflow API 拿准确路径
-    candidates += _find_pred_pkl_via_mlflow()
-    # 2) glob 常见目录
     candidates += glob.glob(f"{MLFLOW_DIR}/**/pred.pkl", recursive=True)
     candidates += glob.glob(f"{MLFLOW_DIR.parent}/mlartifacts/**/pred.pkl", recursive=True)
+    # qlib 也可能把 mlruns 建在仓库目录下
+    candidates += glob.glob(f"{SCRIPTS.parent}/**/pred.pkl", recursive=True)
     candidates += glob.glob(f"{HOME}/**/pred.pkl", recursive=True)
-    # 去重 + 按修改时间倒序
     candidates = sorted(set(candidates), key=lambda f: os.path.getmtime(f), reverse=True)
     return candidates
 
 
 def run_enrich():
     """增强报告 (行业热度)"""
+    global _PRED_PKL_PATH
     log("=== Step 3: 增强报告 ===")
     # mlflow 异步刷盘有延迟: 轮询等待 pred.pkl 落盘, 最多等 180s
     import time
@@ -206,6 +180,7 @@ def run_enrich():
         candidates = _find_pred_pkl()
         if candidates:
             pred_pkl = candidates[0]
+            _PRED_PKL_PATH = pred_pkl
             log(f"✅ 找到 pred.pkl (第 {attempt} 次尝试): {pred_pkl}")
             break
         if attempt == 1 or attempt % 5 == 0:
@@ -272,12 +247,20 @@ print(json.dumps(m))
 def send_email():
     """发邮件"""
     log("=== Step 5: 邮件推送 ===")
-    # 收集 metrics (用 venv python 提取, 系统 python 没装 pandas)
-    candidates = _find_pred_pkl()
+    # 收集 metrics: 复用 Step 3 找到的路径, 避免重复全盘搜索卡死
+    global _PRED_PKL_PATH
+    pred_pkl_path = _PRED_PKL_PATH
+    if not pred_pkl_path:
+        log("  Step 3 未记录路径, 重新查找 (仅 glob) ...")
+        c = _find_pred_pkl()
+        pred_pkl_path = c[0] if c else None
     metrics = {}
-    if candidates:
-        metrics = _extract_metrics(candidates[0])
+    if pred_pkl_path:
+        log(f"  使用 pred.pkl: {pred_pkl_path}")
+        metrics = _extract_metrics(pred_pkl_path)
         log(f"  metrics: {metrics}")
+    else:
+        log("  ⚠️ 没找到 pred.pkl, metrics 为空")
     smtp_config = {
         "smtp_host": "smtp.qq.com",
         "smtp_port": 465,
