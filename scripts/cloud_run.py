@@ -230,33 +230,54 @@ def run_cleanup():
     log("=== Step 4: 清理旧 run ===")
     run(f"{PY} {SCRIPTS}/cleanup_mlruns.py {MLFLOW_DIR} 30 2>&1 | tail -5")
 
+def _extract_metrics(pred_pkl_path):
+    """用 venv python 提取 IC/收益指标 (系统 python 没装 pandas)"""
+    art_dir = pred_pkl_path.replace("/artifacts/pred.pkl", "/artifacts")
+    code = f"""
+import json, os, pandas as pd
+art_dir = r"{art_dir}"
+m = {{}}
+ana_path = os.path.join(art_dir, "sig_analysis.pkl")
+if os.path.exists(ana_path):
+    try:
+        ana = pd.read_pickle(ana_path)
+        m["IC"] = round(float(ana.loc["IC", "mean"]), 4)
+        m["RankIC"] = round(float(ana.loc["Rank IC", "mean"]), 4)
+    except Exception:
+        pass
+pa_path = os.path.join(art_dir, "portfolio_analysis", "report_normal_1day.pkl")
+if os.path.exists(pa_path):
+    try:
+        rpt = pd.read_pickle(pa_path)
+        acc = rpt["account"] / rpt["account"].iloc[0]
+        ret = (acc.iloc[-1] - 1) * 100
+        ann = (ret / len(acc) * 252)
+        dd = ((acc / acc.cummax()) - 1).min() * 100
+        m["cum_ret"] = f"{{ret:.1f}}%"
+        m["ann_ret"] = f"{{ann:.1f}}%"
+        m["max_dd"] = f"{{dd:.1f}}%"
+    except Exception:
+        pass
+print(json.dumps(m))
+"""
+    env = os.environ.copy()
+    try:
+        r = subprocess.run(f'{PY} -c "{code}"', shell=True, capture_output=True, text=True, env=env, timeout=120)
+        out = r.stdout.strip().splitlines()
+        if out:
+            return json.loads(out[-1])
+    except Exception as e:
+        log(f"  提取 metrics 失败: {e}")
+    return {}
 def send_email():
     """发邮件"""
     log("=== Step 5: 邮件推送 ===")
-    # 收集 metrics (从 latest mlflow run)
-    pred_pkl = _find_pred_pkl()
+    # 收集 metrics (用 venv python 提取, 系统 python 没装 pandas)
+    candidates = _find_pred_pkl()
     metrics = {}
-    if pred_pkl:
-        art_dir = pred_pkl[0].replace("/artifacts/pred.pkl", "/artifacts")
-        import pickle, pandas as pd
-        ana_path = os.path.join(art_dir, "sig_analysis.pkl")
-        if os.path.exists(ana_path):
-            ana = pd.read_pickle(ana_path)
-            try:
-                metrics["IC"] = round(float(ana.loc["IC", "mean"]), 4)
-                metrics["RankIC"] = round(float(ana.loc["Rank IC", "mean"]), 4)
-            except Exception: pass
-        pa_path = os.path.join(art_dir, "portfolio_analysis", "report_normal_1day.pkl")
-        if os.path.exists(pa_path):
-            rpt = pd.read_pickle(pa_path)
-            acc = rpt["account"] / rpt["account"].iloc[0]
-            ret = (acc.iloc[-1] - 1) * 100
-            ann = (ret / len(acc) * 252)
-            dd = ((acc / acc.cummax()) - 1).min() * 100
-            metrics["cum_ret"] = f"{ret:.1f}%"
-            metrics["ann_ret"] = f"{ann:.1f}%"
-            metrics["max_dd"] = f"{dd:.1f}%"
-    
+    if candidates:
+        metrics = _extract_metrics(candidates[0])
+        log(f"  metrics: {metrics}")
     smtp_config = {
         "smtp_host": "smtp.qq.com",
         "smtp_port": 465,
