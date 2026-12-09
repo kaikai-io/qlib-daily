@@ -84,26 +84,28 @@ def append_ticker(ticker, smap, CAL_LEN, calendar):
     old = {c: raw[c][1:] for c in BIN_COLS}
     n_old = len(old["close"])
     last_idx = di + n_old - 1
+    # 自检: di 必须落在 calendar 合理范围内, 否则说明 bin 头部不是日历索引
+    if not (0 <= di < CAL_LEN) or not (0 <= last_idx < CAL_LEN):
+        return ("bad_di", di, CAL_LEN)
     if last_idx >= CAL_LEN - 1:
         return ("skip_full", last_idx, CAL_LEN)
 
     last_date = calendar[last_idx]
 
-    # 找 anchor
+    # 找 anchor: 双向搜索不设上限 (最坏 ~1.4ms/只)
     anchor_date = None
     if last_date in smap:
         anchor_date = last_date
     else:
-        # 1) 小窗口快速尝试 (±13 日历位)
+        # 小窗口优先 (绝大多数股票命中这里)
         for off in range(-5, 8):
             idx = last_idx + off
             if 0 <= idx < CAL_LEN and calendar[idx] in smap:
                 anchor_date = calendar[idx]
                 break
-        # 2) 大窗口兜底: 以 last_idx 为中心向两侧各扩最多 60 个日历位,
-        #    找第一个出现在 smap 里的日期 (解决停更股票 bin 最后日期落后 Sina 过多的 no_anchor)
+        # 兜底: 以 last_idx 为中心向两侧逐位扩, 直到扫完整个 calendar
         if anchor_date is None:
-            for span in range(1, 61):
+            for span in range(1, CAL_LEN):
                 hit = False
                 for idx in (last_idx - span, last_idx + span):
                     if 0 <= idx < CAL_LEN and calendar[idx] in smap:
@@ -251,6 +253,28 @@ def main():
     log.info(f"bin 追加完成: ok={ok_count}, skip={skip_count}, err={err_count} | 耗时 {time.time()-t1:.1f}s")
     if err_reasons:
         log.info(f"失败原因: {err_reasons}")
+    # 诊断: 抽样打印几只失败股票的 di / last_idx / last_date, 便于定位数据格式问题
+    if err_count > 0:
+        log.info("--- 诊断抽样 (前 5 只异常股票) ---")
+        shown = 0
+        for t in tickers:
+            if shown >= 5: break
+            arr = cache.get(t)
+            if arr is None: continue
+            td = f"{FEAT_DIR}/{t}"
+            cpath = f"{td}/close.day.bin"
+            if not os.path.exists(cpath): continue
+            try:
+                raw_c = np.fromfile(cpath, dtype="<f4")
+                if len(raw_c) < 2: continue
+                _di = int(raw_c[0]); _n = len(raw_c) - 1; _li = _di + _n - 1
+                smap_t = {d["day"]: d for d in arr}
+                _ld = new_cal[_li] if 0 <= _li < CAL_LEN else "OUT_OF_RANGE"
+                if _ld not in smap_t:
+                    log.info(f"  {t}: di={_di}, n_old={_n}, last_idx={_li}, last_date={_ld}, sina_days={sorted(smap_t)[:2]}...{sorted(smap_t)[-2:]}")
+                    shown += 1
+            except Exception:
+                continue
 
     log.info(f"✅ 数据层更新完成 → 最新日期: {latest_date}")
     log.info("=" * 60)
