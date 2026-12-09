@@ -101,9 +101,10 @@ def fetch_sina_industry_map(force_refresh=False):
     industry_nodes.sort(key=lambda x: x[2], reverse=True)
     print(f"  有效行业: {len(industry_nodes)}")
 
-    # 3) 逐行业拉成分
-    ticker_to_ind = {}
-    for i, (node, cn_name, cnt) in enumerate(industry_nodes):
+    # 3) 并发拉成分 (原来串行 sleep 0.15s/页, 72 行业要 10+ 分钟)
+    import concurrent.futures
+
+    def _fetch_industry(node, cn_name, cnt):
         pages = min((cnt + 99) // 100, 3)
         tickers = set()
         for p in range(1, pages + 1):
@@ -111,28 +112,42 @@ def fetch_sina_industry_map(force_refresh=False):
                 "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
                 f"Market_Center.getHQNodeData?page={p}&num=100&sort=symbol&asc=1&node={node}"
             )
-            try:
-                raw2 = urllib.request.urlopen(
-                    urllib.request.Request(url2, headers={"Referer": "https://finance.sina.com.cn"}),
-                    timeout=10,
-                ).read()
-                data = json.loads(raw2.decode("utf-8"))
-            except Exception:
-                break
+            data = None
+            for attempt in range(3):
+                try:
+                    raw2 = urllib.request.urlopen(
+                        urllib.request.Request(url2, headers={"Referer": "https://finance.sina.com.cn"}),
+                        timeout=12,
+                    ).read()
+                    data = json.loads(raw2.decode("utf-8"))
+                    break
+                except Exception:
+                    if attempt < 2:
+                        time.sleep(0.5 * (attempt + 1))
             if not isinstance(data, list) or len(data) == 0:
                 break
             for row in data:
-                sym = row.get("symbol", "")  # e.g. sh600000
+                sym = row.get("symbol", "")
                 if sym:
                     tickers.add(sym.upper())
-            time.sleep(0.15)
+            time.sleep(0.05)
+        return cn_name, tickers
 
-        if len(tickers) >= 3:
-            for tk in tickers:
-                ticker_to_ind[tk] = cn_name
-
-        if (i + 1) % 20 == 0:
-            print(f"  进度: {i+1}/{len(industry_nodes)} → 已收集 {len(ticker_to_ind)} 只")
+    ticker_to_ind = {}
+    done = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        futs = [pool.submit(_fetch_industry, n, c, cnt) for n, c, cnt in industry_nodes]
+        for fut in concurrent.futures.as_completed(futs):
+            try:
+                cn_name, tickers = fut.result()
+            except Exception:
+                continue
+            if len(tickers) >= 3:
+                for tk in tickers:
+                    ticker_to_ind[tk] = cn_name
+            done += 1
+            if done % 20 == 0:
+                print(f"  进度: {done}/{len(industry_nodes)} → 已收集 {len(ticker_to_ind)} 只")
 
     # 4) 写缓存
     df = pd.DataFrame([
